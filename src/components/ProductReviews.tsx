@@ -13,7 +13,40 @@ interface Review {
   rating: number;
   comment: string;
   created_at: string;
+  user_id: string | null;
 }
+
+// Données lues par Google (étoiles) : seulement les avis validés d'un acheteur connecté, déjà affichés sur la page.
+const applyRatingJsonLd = (productId: string, reviews: Review[]) => {
+  const verified = reviews.filter((r) => r.user_id && r.rating >= 1 && r.rating <= 5);
+  if (verified.length === 0) return;
+  const scripts = document.head.querySelectorAll<HTMLScriptElement>("script[data-seo-route]");
+  for (const script of Array.from(scripts)) {
+    try {
+      const data = JSON.parse(script.textContent || "{}");
+      if (data["@type"] !== "Product") continue;
+      if (!String(data.offers?.url || "").endsWith(`/produit/${productId}`)) continue;
+      const avg = verified.reduce((s, r) => s + r.rating, 0) / verified.length;
+      data.aggregateRating = {
+        "@type": "AggregateRating",
+        ratingValue: Number(avg.toFixed(1)),
+        reviewCount: verified.length,
+        bestRating: 5,
+        worstRating: 1,
+      };
+      data.review = verified.slice(0, 10).map((r) => ({
+        "@type": "Review",
+        author: { "@type": "Person", name: r.author_name },
+        datePublished: r.created_at.slice(0, 10),
+        reviewBody: r.comment,
+        reviewRating: { "@type": "Rating", ratingValue: r.rating, bestRating: 5, worstRating: 1 },
+      }));
+      script.textContent = JSON.stringify(data);
+    } catch {
+      // Données illisibles : on ne touche à rien.
+    }
+  }
+};
 
 const ProductReviews = ({ productId }: { productId: string }) => {
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -30,6 +63,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchReviews = async () => {
       const { data } = await supabase
         .from("product_reviews")
@@ -37,10 +71,16 @@ const ProductReviews = ({ productId }: { productId: string }) => {
         .eq("product_id", productId)
         .eq("status", "approved")
         .order("created_at", { ascending: false });
-      setReviews((data as Review[]) || []);
+      if (cancelled) return;
+      const list = (data as Review[]) || [];
+      setReviews(list);
       setLoading(false);
+      applyRatingJsonLd(productId, list);
     };
     fetchReviews();
+    return () => {
+      cancelled = true;
+    };
   }, [productId]);
 
   // Check if user can leave a review

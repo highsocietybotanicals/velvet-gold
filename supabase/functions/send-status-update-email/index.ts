@@ -49,37 +49,50 @@ async function requireServiceRoleOrAdmin(req: Request, serviceClient: any): Prom
 
 const STATUS_LABELS: Record<string, { label: string; emoji: string; message: string; color: string; withTracking?: boolean }> = {
   preparing: {
-    label: "En preparation",
+    label: "En préparation",
     emoji: "📦",
-    message: "Ta commande est en cours de preparation par notre equipe. On met tout en oeuvre pour que ce soit parfait !",
+    message: "Ta commande est en cours de préparation par notre équipe. On met tout en œuvre pour que ce soit parfait !",
     color: "#f59e0b",
   },
   shipped: {
-    label: "Expediee",
+    label: "Expédiée",
     emoji: "🚀",
-    message: "Ta commande vient d'etre expediee ! Elle est en route vers toi.",
+    message: "Ta commande vient d'être expédiée ! Elle est en route vers toi.",
     color: "#3b82f6",
     withTracking: true,
   },
   in_delivery: {
     label: "En livraison",
     emoji: "🚚",
-    message: "Le livreur est en chemin ! Tu devrais recevoir ta commande tres bientot.",
+    message: "Le livreur est en chemin ! Tu devrais recevoir ta commande très bientôt.",
     color: "#8b5cf6",
   },
   delivered: {
-    label: "Livree",
+    label: "Livrée",
     emoji: "✅",
-    message: "Ta commande a ete livree avec succes ! On espere que tu vas kiffer. N'hesite pas a nous donner ton avis !",
+    message: "Ta commande est bien livrée. Merci pour ta confiance !",
     color: "#22c55e",
   },
   cancelled: {
-    label: "Annulee",
+    label: "Annulée",
     emoji: "❌",
-    message: "Ta commande a ete annulee. Si tu as des questions, n'hesite pas a nous contacter.",
+    message: "Ta commande a été annulée. Si tu as des questions, n'hésite pas à nous contacter.",
     color: "#ef4444",
   },
 };
+
+// Invitation à donner son avis (mail « Livrée » d'une commande de particulier).
+const SITE_URL = "https://highsocietybotanicals.com";
+const GOOGLE_REVIEW_URL = "https://search.google.com/local/writereview?placeid=ChIJG_5mA154Dq8RILxWpjgfV4A";
+
+function escapeHtml(value: string): string {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -170,6 +183,55 @@ Deno.serve(async (req) => {
       return `<tr><td style="padding:8px 12px;color:${isLatest ? info.color : '#888'};font-weight:${isLatest ? '700' : '400'};font-size:14px;">${info.emoji} ${info.label}</td><td style="padding:8px 12px;color:#999;font-size:13px;text-align:right;">${dateStr}</td></tr>`;
     }).join("");
 
+    // Invitation à donner son avis : seulement dans le mail « Livrée », jamais pour une commande pro.
+    let reviewHtml = "";
+    let reviewTextLines: string[] = [];
+    if (newStatus === "delivered" && order.order_channel !== "pro") {
+      // Noter sur le site demande un compte client : les fiches ne sont proposées qu'à ceux qui en ont un.
+      let reviewProducts: { id: string; name: string }[] = [];
+      if (order.user_id) {
+        const { data: items } = await supabase
+          .from("order_items")
+          .select("product_id")
+          .eq("order_id", orderId);
+        const productIds = Array.from(
+          new Set((items || []).map((i: any) => String(i.product_id || "")).filter(Boolean)),
+        ) as string[];
+        if (productIds.length > 0) {
+          const { data: products } = await supabase
+            .from("products")
+            .select("id, name")
+            .in("id", productIds)
+            .eq("is_active", true);
+          reviewProducts = ((products || []) as { id: string; name: string }[]).slice(0, 6);
+        }
+      }
+      const reviewIntro = "Quand tu auras eu le temps de découvrir ta commande, dis-nous ce que tu en penses, en bien comme en moins bien. Deux minutes suffisent, et ton avis aide les prochains clients à choisir.";
+      const reviewSiteIntro = "Tu peux aussi noter un produit sur le site, connecté à ton compte :";
+      const productLinksHtml = reviewProducts
+        .map((p) => `<a href="${SITE_URL}/produit/${encodeURIComponent(p.id)}" target="_blank" style="color:#d4af37;font-size:14px;line-height:2;">${escapeHtml(p.name)}</a>`)
+        .join("<br>");
+      reviewHtml = [
+        '<div style="background-color:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;padding:24px;margin-bottom:24px;text-align:center;">',
+        '<h3 style="color:#d4af37;font-size:14px;font-weight:500;margin:0 0 12px;text-transform:uppercase;letter-spacing:1px;">Ton avis compte</h3>',
+        `<p style="color:#e0e0e0;font-size:15px;line-height:1.6;margin:0 0 20px;">${reviewIntro}</p>`,
+        `<a href="${GOOGLE_REVIEW_URL}" target="_blank" style="display:inline-block;background:#d4af37;color:#111111;text-decoration:none;padding:12px 28px;border-radius:6px;font-size:14px;font-weight:600;">Donner mon avis sur Google</a>`,
+        productLinksHtml
+          ? `<p style="color:#bbb;font-size:14px;line-height:1.6;margin:20px 0 4px;">${reviewSiteIntro}</p><p style="margin:0;">${productLinksHtml}</p>`
+          : "",
+        "</div>",
+      ].join("");
+      reviewTextLines = [
+        "Ton avis compte",
+        reviewIntro,
+        `Donner mon avis sur Google : ${GOOGLE_REVIEW_URL}`,
+        ...(reviewProducts.length > 0
+          ? [reviewSiteIntro, ...reviewProducts.map((p) => `- ${p.name} : ${SITE_URL}/produit/${encodeURIComponent(p.id)}`)]
+          : []),
+        "",
+      ];
+    }
+
     const htmlEmail = [
       '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>',
       '<body style="margin:0;padding:0;background-color:#0a0a0a;font-family:Segoe UI,Tahoma,Geneva,Verdana,sans-serif;">',
@@ -185,11 +247,12 @@ Deno.serve(async (req) => {
       `<p style="margin:0;color:#e0e0e0;font-size:15px;line-height:1.6;">${statusInfo.message}</p></div>`,
       // Tracking link for shipped orders
       (statusInfo as any).withTracking && order.tracking_number
-        ? `<div style="background:linear-gradient(135deg,#0a1628 0%,#1a2a4a 100%);border:1px solid #3b82f6;border-radius:8px;padding:20px 24px;margin-bottom:24px;text-align:center;"><p style="margin:0 0 8px;color:#93c5fd;font-size:12px;text-transform:uppercase;letter-spacing:2px;">Numero de suivi Colissimo</p><p style="margin:0 0 16px;color:#fff;font-size:20px;font-weight:700;font-family:monospace;letter-spacing:2px;">${order.tracking_number}</p><a href="${order.tracking_url || 'https://www.laposte.fr/outils/suivre-vos-envois?code=' + order.tracking_number}" target="_blank" style="display:inline-block;background:#3b82f6;color:#fff;text-decoration:none;padding:12px 28px;border-radius:6px;font-size:14px;font-weight:600;">Suivre mon colis sur La Poste</a></div>`
+        ? `<div style="background:linear-gradient(135deg,#0a1628 0%,#1a2a4a 100%);border:1px solid #3b82f6;border-radius:8px;padding:20px 24px;margin-bottom:24px;text-align:center;"><p style="margin:0 0 8px;color:#93c5fd;font-size:12px;text-transform:uppercase;letter-spacing:2px;">Numéro de suivi Colissimo</p><p style="margin:0 0 16px;color:#fff;font-size:20px;font-weight:700;font-family:monospace;letter-spacing:2px;">${order.tracking_number}</p><a href="${order.tracking_url || 'https://www.laposte.fr/outils/suivre-vos-envois?code=' + order.tracking_number}" target="_blank" style="display:inline-block;background:#3b82f6;color:#fff;text-decoration:none;padding:12px 28px;border-radius:6px;font-size:14px;font-weight:600;">Suivre mon colis sur La Poste</a></div>`
         : '',
       timelineRows ? `<div style="background-color:#1a1a1a;border-radius:8px;padding:20px 24px;margin-bottom:24px;"><h3 style="color:#d4af37;font-size:14px;font-weight:500;margin:0 0 12px;text-transform:uppercase;letter-spacing:1px;">Suivi de ta commande</h3><table style="width:100%;border-collapse:collapse;">${timelineRows}</table></div>` : '',
-      '<p style="color:#bbb;font-size:15px;line-height:1.7;margin:0 0 8px;">Une question ? Reponds simplement a cet email.</p>',
-      '<p style="color:#e0e0e0;font-size:15px;line-height:1.7;margin:16px 0 0;">A tres vite,<br><span style="color:#d4af37;">L\'equipe HSB</span></p>',
+      reviewHtml,
+      '<p style="color:#bbb;font-size:15px;line-height:1.7;margin:0 0 8px;">Une question ? Réponds simplement à cet e-mail.</p>',
+      '<p style="color:#e0e0e0;font-size:15px;line-height:1.7;margin:16px 0 0;">À très vite,<br><span style="color:#d4af37;">L\'équipe HSB</span></p>',
       '</div>',
       '<div style="background-color:#0a0a0a;padding:32px;text-align:center;border-top:1px solid #2a2a2a;">',
       '<p style="color:#d4af37;font-size:14px;margin:0 0 8px;font-weight:500;">High Society Botanicals</p>',
@@ -216,8 +279,9 @@ Deno.serve(async (req) => {
         return `${info.emoji} ${info.label} - ${date.toLocaleDateString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`;
       }).filter(Boolean),
       "",
-      "A tres vite,",
-      "L'equipe HSB",
+      ...reviewTextLines,
+      "À très vite,",
+      "L'équipe HSB",
     ].join("\n");
 
     const sendResult = await sendRawEmail({
